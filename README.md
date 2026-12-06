@@ -1,4 +1,4 @@
-# 余额与用量 · Balance & Usage for DeepSeek Harness
+# 余额与用量插件 · Balance & Usage for DeepSeek Harness
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-plugin-4c6ef5.svg)
@@ -27,7 +27,7 @@ Flash 命中¥0.02 · 未命中¥1 · 输出¥4 /M
 - **当前模型价格**：`deepseek-flash` / `deepseek-v4-pro` 的输入（缓存命中、未命中）与输出单价，自动跟随高峰/空闲时段切换。Host 每 24 小时从官方价格页抓取并解析（抓取失败时 30 分钟后重试）；`prices.json` 与内置表作为离线回退。
 - **时段提示**：小圆点绿色表示空闲（半价），橙色表示高峰（全价）；弹层显示下一次切换时间。
 - **交互**：刷新按钮始终可点；请求 6 秒超时、9 秒兜底，失败会保留上一次金额并提示原因，不会卡在“刷新中”。
-- **隐私**：插件不落盘、无遥测；不读取消息正文。客户端只访问本机的 `127.0.0.1` 路由；外部请求只有 Host 抓取官方价格页（回退时读取公开的 `prices.json`）。
+- **隐私**：插件不落盘、无遥测；不读取消息正文。客户端只访问本机路由；外部请求只有 Host 抓取官方价格页（回退时读取公开的 `prices.json`）。
 
 ## 安装
 
@@ -46,7 +46,7 @@ Flash 命中¥0.02 · 未命中¥1 · 输出¥4 /M
 
 ### 从本地文件夹
 
-1. 把本仓库下载/解压到任意固定目录（例如 `D:\dsh-plugins\dsh-balance-usage`）。
+1. 把本仓库下载/解压到任意固定目录（例如 `X:\dsh-plugins\dsh-balance-usage`）。
 2. **Plugins → Add plugin**，填入该文件夹的**绝对路径**。
 3. 刷新页面。
 
@@ -89,10 +89,6 @@ Flash 命中¥0.02 · 未命中¥1 · 输出¥4 /M
 
 **余额一直显示 `—` / 读取失败？**
 先看 **设置 → 账号与余额** 是否能显示余额。若那里也没有，说明账号未登录或账号服务不可用；若那里正常、但面板状态行显示“余额来自账号页”，说明浏览器没能访问本机路由。可先在本机执行以下命令确认路由（端口以 DSH 实际地址为准）：
-
-```powershell
-curl.exe "http://127.0.0.1:56833/dsh-balance-usage/state?locale=zh-CN&tz=28800"
-```
 
 返回 JSON 里的 `balance` 就是 Host 读到的余额；若命令正常但插件仍不更新，请带上弹层状态行文字反馈。
 
@@ -161,7 +157,7 @@ curl.exe "http://127.0.0.1:56833/dsh-balance-usage/state?locale=zh-CN&tz=28800"
 ## 隐私
 
 - 读取范围：会话列表中的 token 用量与模型选择投影、账号余额；**不读取消息正文**。
-- 客户端只访问本机 `127.0.0.1` 上的 `/dsh-balance-usage/state` 路由；该路由仅接受本机连接，只允许 `dsh-app://` 与 `127.0.0.1/localhost` 来源，其他网页来源返回 403。
+- 客户端只访问本机的 `/dsh-balance-usage/state` 路由；该路由仅接受本机连接，只允许 `dsh-app://` 与 `localhost` 来源，其他网页来源返回 403。
 - 余额由 Host 通过 DSH 账号服务读取，与设置页一致；Host 只在内存中缓存余额 5 秒、官方价格 24 小时，不写盘。
 - 外部请求只有 Host 抓取 DeepSeek 官方价格页；回退时读取公开的 `prices.json`（jsDelivr / GitHub Raw），请求不含任何用户数据。
 - 无第三方脚本、无统计、无远程配置。
