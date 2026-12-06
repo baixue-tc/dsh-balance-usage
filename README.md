@@ -24,7 +24,7 @@ Flash 命中¥0.02 · 未命中¥1 · 输出¥4 /M
 
 - **今日消耗**：汇总今天有活动的会话（含子代理）的 `tokenUsage` 投影，按当前时段单价算出金额。
 - **剩余余额**：由本插件的 Host 半区通过账号服务读取充值钱包 + 赠送钱包（有 CNY 显示 ¥，否则显示 $），客户端每 30 秒读取一次本地路由；读不到时回退到“设置 → 账号”的共享快照。未登录显示 `—`。
-- **当前模型价格**：`deepseek-flash` / `deepseek-v4-pro` 的输入（缓存命中、未命中）与输出单价，自动跟随高峰/空闲时段切换。Host 每 24 小时从官方价格页抓取并解析（抓取失败时 30 分钟后重试）；`prices.json` 工作流和内置表作为离线回退。
+- **当前模型价格**：`deepseek-flash` / `deepseek-v4-pro` 的输入（缓存命中、未命中）与输出单价，自动跟随高峰/空闲时段切换。Host 每 24 小时从官方价格页抓取并解析（抓取失败时 30 分钟后重试）；`prices.json` 与内置表作为离线回退。
 - **时段提示**：小圆点绿色表示空闲（半价），橙色表示高峰（全价）；弹层显示下一次切换时间。
 - **交互**：刷新按钮始终可点；请求 6 秒超时、9 秒兜底，失败会保留上一次金额并提示原因，不会卡在“刷新中”。
 - **隐私**：插件不落盘、无遥测；不读取消息正文。客户端只访问本机的 `127.0.0.1` 路由；外部请求只有 Host 抓取官方价格页（回退时读取公开的 `prices.json`）。
@@ -72,7 +72,7 @@ Flash 命中¥0.02 · 未命中¥1 · 输出¥4 /M
 
 **时段规则**：北京时间周一至周五 `09:00–12:00`、`14:00–18:00` 为高峰（不含中国法定节假日）；其余时间——包括周末和法定节假日全天——都是空闲时段，价格为高峰的一半。
 
-**价格自动同步**：插件的 Host 半区每 24 小时抓取官方价格页的 Markdown 表格并解析，客户端直接使用 Host 返回的官方价格；抓取失败时保留上一次结果，并等待 30 分钟再试。仓库里的 `prices.json` 由 [`.github/workflows/update-prices.yml`](.github/workflows/update-prices.yml) 每天同步，作为离线/回退来源，失败时再用 `client.js` 的内置表。因此官方调价后**不需要你手动改代码**。
+**价格同步**：插件的 Host 半区每 24 小时抓取官方价格页的 Markdown 表格并解析，客户端直接使用 Host 返回的官方价格；抓取失败时保留上一次结果，并等待 30 分钟再试。仓库里的 `prices.json` 是离线回退，可用 `node scripts/update-prices.mjs` 手动刷新；两者都不可用时再用 `client.js` 的内置表。因此官方调价后**不需要你手动改代码**。
 
 旧模型名 `deepseek-v4-flash`、`deepseek-v4-flash-vision-exp` 按 Flash 价格计算。
 
@@ -103,7 +103,7 @@ curl.exe "http://127.0.0.1:56833/dsh-balance-usage/state?locale=zh-CN&tz=28800"
 检查是否有跨天会话或分叉会话；这两种情况会多算，属于已知限制。也确认当前时段（高峰/空闲）与你的预期一致。
 
 **价格和官网不一致？**
-先看弹层里的价格来源：显示“已从官方页面同步”说明 Host 刚解析过官方价格；显示“内置官方价格（未同步）”说明 Host 抓取失败且回退到了内置表。官方页面结构变化导致解析失败时，可手动运行工作流 **Sync DeepSeek prices**，或按下一节修改内置表。
+先看弹层里的价格来源：显示“已从官方页面同步”说明 Host 刚解析过官方价格；显示“内置官方价格（未同步）”说明 Host 抓取失败且回退到了内置表。官方页面结构变化导致解析失败时，可运行 `node scripts/update-prices.mjs` 手动更新 `prices.json`，或按下一节修改内置表。
 
 ## 配置与维护
 
@@ -112,8 +112,8 @@ curl.exe "http://127.0.0.1:56833/dsh-balance-usage/state?locale=zh-CN&tz=28800"
 | 内容 | 位置 |
 |---|---|
 | 官方价格抓取（Host，优先） | `index.js`（每 24 小时抓取官方 Markdown 并解析，失败 30 分钟后重试） |
-| 仓库价格快照（回退） | `prices.json`，由 GitHub 工作流自动更新 |
-| 工作流抓取脚本 | `scripts/update-prices.mjs`、`.github/workflows/update-prices.yml` |
+| 仓库价格快照（回退） | `prices.json`，可用脚本手动刷新 |
+| 手动刷新脚本 | `scripts/update-prices.mjs`（`node scripts/update-prices.mjs`） |
 | 内置价格（离线回退） | `client.js` 的 `DEFAULT_MODELS` |
 | 旧模型名映射 | `MODEL_ALIASES` |
 | 法定节假日 | `HOLIDAY_RANGES`（需人工维护） |
@@ -143,9 +143,7 @@ curl.exe "http://127.0.0.1:56833/dsh-balance-usage/state?locale=zh-CN&tz=28800"
 ├── client.js           # 浏览器半区：席位注册、数据、样式、文案
 ├── prices.json         # 官方价格快照（Host 抓取失败时的回退）
 ├── scripts/
-│   └── update-prices.mjs # 抓取官方价格页 Markdown 并解析
-├── .github/workflows/
-│   └── update-prices.yml # 每天定时同步 prices.json
+│   └── update-prices.mjs # 抓取官方价格页并解析（手动刷新 prices.json）
 ├── locale/
 │   ├── en.json         # 插件页标题/描述
 │   └── zh.json
@@ -170,7 +168,7 @@ curl.exe "http://127.0.0.1:56833/dsh-balance-usage/state?locale=zh-CN&tz=28800"
 
 ## English
 
-A sidebar-footer widget for DeepSeek Harness showing today's estimated spend, the remaining DeepSeek account balance, and the current model's token prices (peak / off-peak). Install it from **Plugins → Add plugin** with `https://github.com/baixue-tc/dsh-balance-usage`, then refresh the page. The balance refreshes in the background about every 30 seconds through a loopback-only Host route that reads the account service, with the Account settings snapshot as a fallback; the Refresh action always stays clickable. The Host parses the official DeepSeek pricing page every 24 hours (retrying a failed fetch after 30 minutes); `prices.json` (synced by a scheduled workflow) and built-in values are offline fallbacks. A DeepSeek account sign-in is only needed for the balance. MIT licensed.
+A sidebar-footer widget for DeepSeek Harness showing today's estimated spend, the remaining DeepSeek account balance, and the current model's token prices (peak / off-peak). Install it from **Plugins → Add plugin** with `https://github.com/baixue-tc/dsh-balance-usage`, then refresh the page. The balance refreshes in the background about every 30 seconds through a loopback-only Host route that reads the account service, with the Account settings snapshot as a fallback; the Refresh action always stays clickable. The Host parses the official DeepSeek pricing page every 24 hours (retrying a failed fetch after 30 minutes); `prices.json` and built-in values are offline fallbacks. A DeepSeek account sign-in is only needed for the balance. MIT licensed.
 
 ## License
 
