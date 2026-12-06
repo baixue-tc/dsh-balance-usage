@@ -24,15 +24,36 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
 
     const NS = 'balanceUsage';
+    const VERSION = '1.3.1';
     const MINUTE_MS = 60 * 1000;
     const BEIJING_OFFSET_MS = 8 * 60 * MINUTE_MS;
     const PRICE_UNIT = 1_000_000;
     const CURRENCY_SYMBOL = { CNY: '¥', USD: '$' };
 
-    const MODELS = {
-      'deepseek-flash': { name: 'DeepSeek-V4.1-Flash', short: 'Flash', peak: { hit: 0.04, miss: 2, output: 8 } },
-      'deepseek-v4-pro': { name: 'DeepSeek-V4-Pro', short: 'Pro', peak: { hit: 0.3, miss: 9, output: 27 } },
+    // Official DeepSeek API prices in CNY per 1M tokens. These embedded values
+    // are the fallback; the repository's prices.json (synced from the official
+    // page by a GitHub Action) replaces them at runtime when reachable.
+    const DEFAULT_MODELS = {
+      'deepseek-flash': {
+        name: 'DeepSeek-V4.1-Flash',
+        short: 'Flash',
+        peak: { hit: 0.04, miss: 2, output: 8 },
+        offPeak: { hit: 0.02, miss: 1, output: 4 },
+      },
+      'deepseek-v4-pro': {
+        name: 'DeepSeek-V4-Pro',
+        short: 'Pro',
+        peak: { hit: 0.3, miss: 9, output: 27 },
+        offPeak: { hit: 0.15, miss: 4.5, output: 13.5 },
+      },
     };
+    let MODELS = DEFAULT_MODELS;
+    const PRICE_SOURCES = [
+      'https://cdn.jsdelivr.net/gh/baixue-tc/dsh-balance-usage@main/prices.json',
+      'https://raw.githubusercontent.com/baixue-tc/dsh-balance-usage/main/prices.json',
+    ];
+    const PRICE_FETCH_TIMEOUT_MS = 5000;
+    const PRICE_REFRESH_MS = 24 * 60 * MINUTE_MS;
     // Retired model names are still billed at Flash rates.
     const MODEL_ALIASES = {
       'deepseek-v4-flash': 'deepseek-flash',
@@ -100,15 +121,67 @@ window.__ModuleLoader__.load({
       const canonical = MODEL_ALIASES[direct] || direct;
       const id = MODELS[canonical] === undefined ? FALLBACK_MODEL : canonical;
       const entry = MODELS[id];
-      const factor = peak ? 1 : 0.5;
+      const rates = peak
+        ? entry.peak
+        : entry.offPeak || { hit: entry.peak.hit / 2, miss: entry.peak.miss / 2, output: entry.peak.output / 2 };
       return {
         id,
         name: entry.name,
         short: entry.short,
-        hit: entry.peak.hit * factor,
-        miss: entry.peak.miss * factor,
-        output: entry.peak.output * factor,
+        hit: rates.hit,
+        miss: rates.miss,
+        output: rates.output,
       };
+    }
+
+    /** Parse one price object; every rate must be a finite non-negative number. */
+    function ratesOf(value) {
+      if (value === null || typeof value !== 'object') return undefined;
+      const hit = Number(value.hit);
+      const miss = Number(value.miss);
+      const output = Number(value.output);
+      if (![hit, miss, output].every(rate => Number.isFinite(rate) && rate >= 0)) return undefined;
+      return { hit, miss, output };
+    }
+
+    /** Replace the embedded table with the repository's synced official table. */
+    function applyRemotePrices(data) {
+      if (data === null || typeof data !== 'object' || data.models === null || typeof data.models !== 'object') return false;
+      let applied = 0;
+      const next = { ...DEFAULT_MODELS };
+      for (const id of Object.keys(DEFAULT_MODELS)) {
+        const entry = data.models[id];
+        if (entry === null || typeof entry !== 'object') continue;
+        const peak = ratesOf(entry.peak);
+        if (peak === undefined) continue;
+        const offPeak = ratesOf(entry.offPeak) || {
+          hit: peak.hit / 2,
+          miss: peak.miss / 2,
+          output: peak.output / 2,
+        };
+        next[id] = { ...DEFAULT_MODELS[id], peak, offPeak };
+        applied += 1;
+      }
+      if (applied === 0) return false;
+      MODELS = next;
+      return true;
+    }
+
+    async function fetchPrices(url) {
+      if (typeof fetch !== 'function') throw new Error('fetch unavailable');
+      const controller = new AbortController();
+      const timer = setTimeout(() => { controller.abort(); }, PRICE_FETCH_TIMEOUT_MS);
+      try {
+        const response = await fetch(url, {
+          cache: 'no-store',
+          signal: controller.signal,
+          headers: { accept: 'application/json' },
+        });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return await response.json();
+      } finally {
+        clearTimeout(timer);
+      }
     }
 
     function formatMoney(value, currency) {
@@ -262,63 +335,90 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function clientMetadata(ctx) {
+    /**
+     * The Host origin reachable over HTTP. Web pages use their own origin; the
+     * Desktop renderer uses the transport URL the Host advertises.
+     */
+    function hostOrigin() {
+      try {
+        const transport = globalThis.__DSH_TRANSPORT__;
+        if (transport && typeof transport.streamBaseUrl === 'string' && transport.streamBaseUrl !== '') {
+          return new URL(transport.streamBaseUrl).origin;
+        }
+      } catch (error) {
+        // Fall through to the document origin.
+      }
+      try {
+        if (typeof location !== 'undefined' && /^https?:$/.test(location.protocol)) return location.origin;
+      } catch (error) {
+        // No document origin.
+      }
+      return undefined;
+    }
+
+    function hostMetadata(ctx) {
       let locale = 'zh-CN';
       try {
         const active = ctx.locale.getSnapshot().active;
         if (typeof active === 'string' && active !== '') locale = active;
       } catch (error) {
-        // The account call tolerates the default locale.
+        // The Host route tolerates the default locale.
       }
-      // Prefer the account UI's own builder, which carries the real build
-      // version the Platform expects; fall back when only the env carries it.
-      try {
-        const accountUi = ctx.get('accountUi');
-        if (accountUi && typeof accountUi.clientMetadata === 'function') {
-          return accountUi.clientMetadata(locale);
-        }
-      } catch (error) {
-        // Fall through to the local metadata.
-      }
-      const version = (typeof process !== 'undefined' && process.env && process.env.DSH_CLIENT_VERSION) || '0.0.0';
-      return { version, locale, timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60 };
+      return { locale, tz: -new Date().getTimezoneOffset() * 60 };
     }
 
-    const BALANCE_TIMEOUT_MS = 8000;
-    const BALANCE_RETRY_COOLDOWN_MS = 10 * 60 * 1000;
-    const TIMEOUT = Symbol('balance timeout');
-
-    /** Whether a Host generation is connected; an early call cannot complete. */
-    function connectionReady(ctx) {
+    /** Read balance and prices from the Host route owned by this bundle's Host half. */
+    async function fetchHostState(ctx) {
+      const origin = hostOrigin();
+      if (origin === undefined || typeof fetch !== 'function') throw new Error('host route unavailable');
+      const { locale, tz } = hostMetadata(ctx);
+      const url = origin + '/dsh-balance-usage/state?locale=' + encodeURIComponent(locale) + '&tz=' + String(tz);
+      const controller = new AbortController();
+      const timer = setTimeout(() => { controller.abort(); }, BALANCE_TIMEOUT_MS);
       try {
-        const connection = ctx.get('connection');
-        if (!connection || !connection.generation) return true;
-        return connection.generation.getSnapshot() !== undefined;
-      } catch (error) {
-        return true;
+        const response = await fetch(url, {
+          cache: 'no-store',
+          signal: controller.signal,
+          headers: { 'x-dsh-balance-usage': '1' },
+        });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return await response.json();
+      } finally {
+        clearTimeout(timer);
       }
     }
+
+    const BALANCE_TIMEOUT_MS = 6000;
+    const BALANCE_IDLE_MS = 9000;
 
     function createController(ctx) {
       let windowState = { peak: isPeak(new Date()), next: nextWindowEdge(new Date()) };
       let usageState = { status: 'loading', cost: 0, input: 0, output: 0, hit: 0, sessions: 0, counted: 0 };
       let modelState = priceFor(FALLBACK_MODEL, windowState.peak);
       let balanceState = { status: 'loading' };
+      let balanceError = null;
+      let priceState = { status: 'embedded', updatedAt: null };
       let refreshing = false;
       let busy = false;
-      let retryAfter = 0;
       let callSerial = 0;
 
       const listeners = new Set();
-      let snapshot = { window: windowState, usage: usageState, model: modelState, balance: balanceState, busy };
+      let snapshot = { window: windowState, usage: usageState, model: modelState, balance: balanceState, busy, balanceError, price: priceState };
       let fingerprint = JSON.stringify(snapshot);
       const emit = () => {
-        const next = { window: windowState, usage: usageState, model: modelState, balance: balanceState, busy };
-        const nextFingerprint = JSON.stringify(next);
-        if (nextFingerprint === fingerprint) return;
-        fingerprint = nextFingerprint;
-        snapshot = next;
-        for (const listener of Array.from(listeners)) listener();
+        try {
+          const next = { window: windowState, usage: usageState, model: modelState, balance: balanceState, busy, balanceError, price: priceState };
+          const nextFingerprint = JSON.stringify(next);
+          if (nextFingerprint === fingerprint) return;
+          fingerprint = nextFingerprint;
+          snapshot = next;
+        } catch (error) {
+          return;
+        }
+        for (const listener of Array.from(listeners)) {
+          // A subscriber failure must never leave this controller's state stuck.
+          try { listener(); } catch (error) { /* ignored */ }
+        }
       };
 
       const derive = () => {
@@ -348,67 +448,104 @@ window.__ModuleLoader__.load({
         emit();
       };
 
-      /** Keep a shared balance another account surface loaded rather than downgrading it. */
-      const failBalance = (status) => {
-        const shared = accountUiBalance(ctx);
-        balanceState = shared !== undefined ? shared : { status };
-      };
-
-      const readBalance = async (force) => {
-        if (refreshing) return;
-        if (!connectionReady(ctx)) return;
-        if (!force && Date.now() < retryAfter) return;
-        refreshing = true;
-        busy = true;
-        const call = ++callSerial;
-        emit();
-        const remote = ctx.get('remote');
-        const account = remote ? remote.account : undefined;
-        if (!account || typeof account.getBalance !== 'function') {
-          failBalance('unavailable');
-          refreshing = false;
-          busy = false;
-          emit();
+      /**
+       * Record a failed read without discarding a value already on screen; the
+       * old amount stays visible and the popover shows the failure beside it.
+       */
+      const failBalance = (status, error) => {
+        balanceError = error;
+        if (balanceState.status === 'ready') {
+          balanceState = { ...balanceState, stale: true };
           return;
         }
-        let timer;
-        try {
-          const result = await Promise.race([
-            account.getBalance(clientMetadata(ctx)),
-            new Promise((resolve) => {
-              timer = window.setTimeout(() => { resolve(TIMEOUT); }, BALANCE_TIMEOUT_MS);
-            }),
-          ]);
+        const shared = accountUiBalance(ctx);
+        balanceState = shared === undefined ? { status } : { ...shared, stale: true };
+      };
+
+      const clearBusy = (call) => {
+        if (call !== callSerial) return;
+        refreshing = false;
+        busy = false;
+        emit();
+      };
+
+      const readBalance = async (manual) => {
+        // A manual click may supersede an in-flight read; polling waits.
+        if (refreshing && manual !== true) return;
+        const call = ++callSerial;
+        refreshing = true;
+        busy = true;
+        emit();
+        // Independent watchdog: whatever happens to the request, the button
+        // returns to its normal state within BALANCE_IDLE_MS.
+        const idleTimer = window.setTimeout(() => {
           if (call !== callSerial) return;
-          if (result === TIMEOUT) {
-            failBalance('timeout');
-            retryAfter = Date.now() + BALANCE_RETRY_COOLDOWN_MS;
-            console.warn(`[balance-usage] balance read timed out after ${BALANCE_TIMEOUT_MS}ms`);
-          } else if (!result || result.ok !== true) {
-            failBalance('failed');
-            console.warn('[balance-usage] balance read was refused', result && result.error ? result.error.code : 'no result');
-          } else if (result.value === null || result.value === undefined) {
-            balanceState = { status: 'signedOut' };
-          } else if (result.value.status !== 'ready') {
-            failBalance('failed');
-            console.warn('[balance-usage] balance read failed');
-          } else {
-            balanceState = readyBalance(result.value.value, result.value.bonusWallets, 'remote');
-            retryAfter = 0;
+          if (busy || refreshing) {
+            failBalance('timeout', 'timeout');
+            clearBusy(call);
           }
+        }, BALANCE_IDLE_MS);
+        let data;
+        try {
+          data = await fetchHostState(ctx);
         } catch (error) {
-          if (call === callSerial) {
-            failBalance('failed');
-            console.warn('[balance-usage] balance read errored', error && error.message ? error.message : error);
+          data = undefined;
+        }
+        if (call !== callSerial) {
+          window.clearTimeout(idleTimer);
+          return;
+        }
+        try {
+          if (data && data.ok === true) {
+            if (data.prices && data.prices.models && applyRemotePrices({ models: data.prices.models })) {
+              priceState = {
+                status: 'remote',
+                updatedAt: typeof data.prices.updatedAt === 'string' ? data.prices.updatedAt : null,
+              };
+            }
+            if (data.balanceError) {
+              failBalance('failed', data.balanceError);
+            } else if (data.balance === null || data.balance === undefined) {
+              balanceState = { status: 'signedOut' };
+              balanceError = null;
+            } else if (data.balance.status === 'ready') {
+              balanceState = {
+                ...readyBalance(data.balance.value, data.balance.bonusWallets, 'host'),
+                updatedAt: typeof data.at === 'number' ? data.at : Date.now(),
+              };
+              balanceError = null;
+            } else {
+              failBalance('failed', 'unready');
+            }
+          } else {
+            // Host route unreachable: keep the Account settings snapshot.
+            const shared = accountUiBalance(ctx);
+            if (shared !== undefined) balanceState = shared;
           }
         } finally {
-          if (timer !== undefined) window.clearTimeout(timer);
-          if (call === callSerial) {
-            refreshing = false;
-            busy = false;
-            emit();
+          window.clearTimeout(idleTimer);
+          derive();
+          clearBusy(call);
+        }
+      };
+
+      const loadPrices = async () => {
+        priceState = { status: priceState.status === 'remote' ? 'remote' : 'loading', updatedAt: priceState.updatedAt };
+        emit();
+        for (const url of PRICE_SOURCES) {
+          try {
+            const data = await fetchPrices(url);
+            if (applyRemotePrices(data)) {
+              priceState = { status: 'remote', updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : null };
+              derive();
+              return;
+            }
+          } catch (error) {
+            // Try the next mirror, then keep the embedded table.
           }
         }
+        priceState = { status: priceState.status === 'remote' ? 'remote' : 'failed', updatedAt: priceState.updatedAt };
+        emit();
       };
 
       return {
@@ -418,6 +555,7 @@ window.__ModuleLoader__.load({
           return () => { listeners.delete(listener); };
         },
         derive,
+        loadPrices,
         poll: () => {
           derive();
           void readBalance(false);
@@ -473,6 +611,9 @@ window.__ModuleLoader__.load({
       .dbu-refresh:disabled { opacity: 0.6; cursor: default; }
       .dbu-refresh:disabled:hover { background: transparent; color: var(--dsw-alias-label-secondary); }
       .dbu-refresh:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 1px; }
+      .dbu-spinner { display: inline-block; width: 8px; height: 8px; margin-left: 5px; border: 1.5px solid var(--dsw-alias-border-l3); border-top-color: var(--dsw-alias-state-business-primary); border-radius: 50%; vertical-align: -1px; animation: dbu-spin 0.8s linear infinite; }
+      @keyframes dbu-spin { to { transform: rotate(360deg); } }
+      .dbu-status { padding-top: 6px; border-top: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-caption); font-size: 10px; line-height: 14px; }
       .dbu-window-row { display: flex; align-items: center; gap: 6px; color: var(--dsw-alias-label-secondary); font-size: 11px; }
       .dbu-window-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
       .dbu-section { display: flex; flex-direction: column; gap: 2px; padding-top: 8px; border-top: 1px solid var(--dsw-alias-border-l2); }
@@ -557,6 +698,7 @@ window.__ModuleLoader__.load({
       const usage = state.usage || { status: 'loading' };
       const balance = state.balance || { status: 'loading' };
       const model = state.model;
+      const price = state.price || { status: 'embedded' };
       const peak = current.peak === true;
       const windowLabel = peak ? t('window.peak') : t('window.off');
       const todayText = usage.status === 'ready' ? formatMoney(usage.cost, 'CNY') : '…';
@@ -611,10 +753,10 @@ window.__ModuleLoader__.load({
         h('span', { className: 'dbu-pop-title' }, t('title')),
         h('button', {
           type: 'button',
-          className: 'dbu-refresh',
-          disabled: state.busy === true,
+          className: 'dbu-refresh' + (state.busy === true ? ' dbu-refreshing' : ''),
+          title: state.busy === true ? t('refresh.busy') : t('refresh'),
           onClick: () => controller.refresh(),
-        }, state.busy === true ? t('refresh.busy') : t('refresh'))),
+        }, t('refresh'), state.busy === true ? h('span', { className: 'dbu-spinner' }) : null)),
       h('div', { className: 'dbu-window-row' },
         h('span', { className: 'dbu-window-dot ' + (peak ? 'dbu-dot-peak' : 'dbu-dot-off') }),
         h('span', {}, peak ? t('window.label.peak') : t('window.label.off')),
@@ -644,6 +786,9 @@ window.__ModuleLoader__.load({
             bonus: formatMoney(balance.bonus, balance.currency),
           }))
           : null,
+        balance.status === 'ready' && (balance.stale === true || state.balanceError)
+          ? h('div', { className: 'dbu-caption dbu-warn' }, t('balance.stale', { code: String(state.balanceError || '') }))
+          : null,
         balance.status === 'failed'
           ? h('div', { className: 'dbu-caption dbu-warn' }, t('balance.failed'))
           : null,
@@ -670,8 +815,18 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dbu-price-row' },
           h('span', {}, t('price.output')),
           h('span', { className: 'dbu-price' }, '¥' + formatUnitPrice(model.output))),
-        h('div', { className: 'dbu-caption dbu-muted' }, t('price.unit'))),
-      h('div', { className: 'dbu-note' }, t('estimate'))) : null;
+        h('div', { className: 'dbu-caption dbu-muted' }, t('price.unit')),
+        h('div', { className: 'dbu-caption dbu-muted' },
+          price.status === 'remote'
+            ? t('price.source.remote', { date: String(price.updatedAt || '').slice(0, 10) })
+            : t('price.source.embedded'))),
+      h('div', { className: 'dbu-note' }, t('estimate')),
+      h('div', { className: 'dbu-status' },
+        t('status.version', { version: VERSION }),
+        ' · ',
+        balance.status === 'ready' && balance.updatedAt
+          ? t('status.updated', { time: formatClock(new Date(balance.updatedAt)) })
+          : balance.source === 'accountUi' ? t('status.shared') : t('status.none'))) : null;
 
       return h(React.Fragment, null, h('style', null, STYLES),
         h('div', { className: 'dbu-root' + (wide ? '' : ' dbu-root-rail') }, trigger, popover));
@@ -704,8 +859,15 @@ window.__ModuleLoader__.load({
       'loading': 'Loading…',
       'balance.failed': 'Balance read failed; try Refresh.',
       'balance.timeout': 'Balance read timed out; try Refresh.',
+      'balance.stale': 'Showing the last read; refresh failed ({code}).',
       'balance.signedOut': 'Sign in to a DeepSeek account to read the balance.',
       'balance.unavailable': 'Balance is unavailable in this build.',
+      'price.source.remote': 'Prices synced from the official page ({date})',
+      'price.source.embedded': 'Built-in official prices (sync unavailable)',
+      'status.version': 'v{version}',
+      'status.updated': 'balance updated {time}',
+      'status.shared': 'balance from Account page',
+      'status.none': 'balance not loaded yet',
     };
 
     const zh = {
@@ -735,8 +897,15 @@ window.__ModuleLoader__.load({
       'loading': '读取中…',
       'balance.failed': '余额读取失败，可点「刷新」重试。',
       'balance.timeout': '余额读取超时，可点「刷新」重试。',
+      'balance.stale': '显示上次读取的余额（刷新失败：{code}）',
       'balance.signedOut': '登录 DeepSeek 账号后可读取余额。',
       'balance.unavailable': '当前版本无法读取余额。',
+      'price.source.remote': '价格已从官方页面同步（{date}）',
+      'price.source.embedded': '内置官方价格（未同步）',
+      'status.version': 'v{version}',
+      'status.updated': '余额更新于 {time}',
+      'status.shared': '余额来自账号页',
+      'status.none': '余额尚未读取',
     };
 
     return {
@@ -764,7 +933,8 @@ window.__ModuleLoader__.load({
             // Without the session list the widget still shows balance and prices.
           }
           const deriveTimer = window.setInterval(controller.derive, 30 * 1000);
-          const balanceTimer = window.setInterval(controller.poll, 60 * 1000);
+          const balanceTimer = window.setInterval(controller.poll, 30 * 1000);
+          const priceTimer = window.setInterval(() => { void controller.loadPrices(); }, PRICE_REFRESH_MS);
           const onVisible = () => {
             if (document.visibilityState === 'visible') controller.refresh();
           };
@@ -787,14 +957,16 @@ window.__ModuleLoader__.load({
           } catch (error) {
             // Without the reset event the periodic poll still runs.
           }
-          // Usage and prices need no Host generation; the balance read does.
+          // Usage needs no Host generation; the balance reads the local Host route.
           controller.derive();
-          if (connectionReady(ctx)) controller.refresh();
+          void controller.loadPrices();
+          controller.refresh();
           return () => {
             unsubscribe();
             if (scheduled !== undefined) window.clearTimeout(scheduled);
             window.clearInterval(deriveTimer);
             window.clearInterval(balanceTimer);
+            window.clearInterval(priceTimer);
             document.removeEventListener('visibilitychange', onVisible);
             offAccountUi();
             resetDisposer();
