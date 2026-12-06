@@ -1,0 +1,15 @@
+{
+  "updatedAt": "2026-12-06T00:00:00Z",
+  "source": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+  "unit": "CNY per 1M tokens",
+  "models": {
+    "deepseek-flash": {
+      "peak": { "hit": 0.04, "miss": 2, "output": 8 },
+      "offPeak": { "hit": 0.02, "miss": 1, "output": 4 }
+    },
+    "deepseek-v4-pro": {
+      "peak": { "hit": 0.3, "miss": 9, "output": 27 },
+      "offPeak": { "hit": 0.15, "miss": 4.5, "output": 13.5 }
+    }
+  }
+}
