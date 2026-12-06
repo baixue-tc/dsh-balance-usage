@@ -1,16 +1,27 @@
 {
   "name": "@local/dsh-balance-usage",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "type": "module",
   "description": "Shows today's spend, remaining DeepSeek balance, and current model token prices in the sidebar footer.",
+  "license": "MIT",
+  "author": "baixue-tc",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/baixue-tc/dsh-balance-usage.git"
+  },
+  "homepage": "https://github.com/baixue-tc/dsh-balance-usage#readme",
+  "bugs": {
+    "url": "https://github.com/baixue-tc/dsh-balance-usage/issues"
+  },
+  "keywords": ["dsh-plugin", "deepseek-harness", "sidebar", "balance", "usage", "pricing"],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/*.json", "README.md", "icon.svg"],
+  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/*.json", "README.md", "LICENSE", "icon.svg"],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {
